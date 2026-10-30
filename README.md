@@ -14,6 +14,24 @@ npm run dev
 
 API runs at `http://localhost:4000`.
 
+## Email delivery
+
+Run the email service alongside the backend:
+
+```bash
+cd ../hyderabad-founder-circle-email-service
+npm start
+```
+
+It must listen on `http://127.0.0.1:4007`, or `EMAIL_SERVICE_URL` in the
+backend environment must point to the deployed email service. The
+`EMAIL_SERVICE_AUTH_TOKEN` value must match `SERVICE_AUTH_TOKEN` in the email
+service environment. Hackathon registration, team invitations, and password
+setup/reset links all use the email service's `/api/v1/email/send` endpoint.
+The backend retries a failed service request and then uses direct SMTP when
+`SMTP_HOST`, `SMTP_USER`, and `SMTP_PASS` are also configured in the backend
+environment.
+
 ## Endpoints
 
 - `GET /` — health

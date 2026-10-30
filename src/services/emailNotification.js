@@ -577,14 +577,17 @@ async function deliverHackathonEmail(rendered, logTag) {
     }
 
     let sentByService = await postToEmailService("/api/v1/email/send", message, 20000);
-    if (sentByService === null) {
-      // The email service may be restarting; give it one more chance before SMTP.
+    if (sentByService !== true) {
+      // The email service may be restarting or recovering from a transient SMTP
+      // failure; give it one more chance before using the direct SMTP fallback.
       await new Promise((resolve) => setTimeout(resolve, 1500));
       sentByService = await postToEmailService("/api/v1/email/send", message, 20000);
     }
     if (sentByService === true) return true;
-    if (sentByService === false) return false;
 
+    console.warn(
+      `[${logTag}] Email service did not send the message; trying direct SMTP fallback.`,
+    );
     await sendHackathonDirectMail(message);
     return true;
   } catch (error) {
