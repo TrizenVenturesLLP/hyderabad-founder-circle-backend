@@ -71,6 +71,13 @@ const paymentConfigSchema = new mongoose.Schema(
 
 const eventSchema = new mongoose.Schema(
   {
+    category: {
+      type: String,
+      enum: ["general", "jam"],
+      default: "general",
+    },
+    ticketLink: { type: String, trim: true, default: "" },
+    coverImage: { type: String, trim: true, default: "" },
     slug: {
       type: String,
       required: true,

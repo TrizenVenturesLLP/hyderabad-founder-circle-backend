@@ -9,6 +9,7 @@ import {
 } from "../../middleware/auth.js";
 import { sanitizePaymentConfig } from "../../lib/eventPayment.js";
 import {
+  EVENT_COVER_BUCKET,
   QR_PAYMENT_BUCKET,
   uploadImage,
 } from "../../lib/minio.js";
@@ -58,8 +59,47 @@ router.post("/payment-qr-upload", receiveQrImage, async (req, res) => {
   }
 });
 
+router.post(
+  "/cover-image-upload",
+  (req, res, next) => {
+    qrUpload.single("image")(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({
+          error:
+            err.code === "LIMIT_FILE_SIZE"
+              ? "Image must be smaller than 3 MB."
+              : err.message,
+        });
+      }
+      return next();
+    });
+  },
+  async (req, res) => {
+    try {
+      if (!req.file) {
+        return res.status(400).json({ error: "Event image is required." });
+      }
+      const key = await uploadImage({
+        bucket: EVENT_COVER_BUCKET,
+        buffer: req.file.buffer,
+        contentType: req.file.mimetype,
+        prefix: "event-covers",
+      });
+      return res.status(201).json({ key: `minio:${key}` });
+    } catch (err) {
+      console.error("[admin/events cover image upload]", err);
+      return res.status(500).json({ error: "Could not upload event image." });
+    }
+  },
+);
+
 function sanitizePayload(body = {}) {
   return {
+    category: ["general", "jam"].includes(body.category)
+      ? body.category
+      : "general",
+    ticketLink: String(body.ticketLink || "").trim(),
+    coverImage: String(body.coverImage || "").trim(),
     slug: String(body.slug || "")
       .trim()
       .toLowerCase()
@@ -95,7 +135,42 @@ function sanitizePayload(body = {}) {
   };
 }
 
+function slugifyTitle(title) {
+  return String(title)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+function jamDateLabel(dateISO) {
+  if (!dateISO) return "";
+  const date = new Date(`${dateISO}T12:00:00`);
+  if (Number.isNaN(date.getTime())) return "";
+  const weekday = date.toLocaleDateString("en-IN", { weekday: "short" });
+  const day = date.getDate();
+  const month = date.toLocaleDateString("en-IN", { month: "short" });
+  return `${weekday} · ${day} ${month}`;
+}
+
+async function uniqueJamSlug(baseSlug, excludeId) {
+  let slug = baseSlug;
+  let suffix = 2;
+  while (await Event.exists({ slug, ...(excludeId ? { _id: { $ne: excludeId } } : {}) })) {
+    slug = `${baseSlug}-${suffix++}`;
+  }
+  return slug;
+}
+
 function validateEvent(payload) {
+  if (payload.category === "jam") {
+    const required = ["title", "dateISO", "time", "venue", "city"];
+    for (const key of required) {
+      if (!payload[key]) return `${key} is required.`;
+    }
+    return null;
+  }
+
   const required = [
     "slug",
     "title",
@@ -188,6 +263,11 @@ router.get("/", async (req, res) => {
 router.post("/", async (req, res) => {
   try {
     const payload = sanitizePayload(req.body);
+    if (payload.category === "jam") {
+      if (!payload.slug) payload.slug = slugifyTitle(payload.title);
+      if (!payload.dateLabel) payload.dateLabel = jamDateLabel(payload.dateISO);
+      if (payload.slug) payload.slug = await uniqueJamSlug(payload.slug);
+    }
     const error = validateEvent(payload);
     if (error) return res.status(400).json({ error });
 
@@ -241,6 +321,11 @@ router.put("/:id", async (req, res) => {
     }
 
     const payload = sanitizePayload(req.body);
+    if (payload.category === "jam") {
+      if (!payload.slug) payload.slug = slugifyTitle(payload.title);
+      if (!payload.dateLabel) payload.dateLabel = jamDateLabel(payload.dateISO);
+      if (payload.slug) payload.slug = await uniqueJamSlug(payload.slug, req.params.id);
+    }
     const error = validateEvent(payload);
     if (error) return res.status(400).json({ error });
 

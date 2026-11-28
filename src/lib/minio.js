@@ -26,6 +26,9 @@ export const TRANSACTION_PROOF_BUCKET = (
 export const QR_PAYMENT_BUCKET = (
   process.env.MINIO_QR_PAYMENT_BUCKET_NAME || "qr-image"
 ).toLowerCase();
+export const EVENT_COVER_BUCKET = (
+  process.env.MINIO_EVENT_COVER_BUCKET_NAME || "event-covers"
+).toLowerCase();
 export const CERTIFICATES_BUCKET = "certificates";
 
 const ensuredBuckets = new Set();
@@ -52,7 +55,10 @@ export async function uploadImage({ bucket, buffer, contentType, prefix }) {
   const objectName = `${prefix}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.${extensionFor(contentType)}`;
   await client.putObject(bucket, objectName, buffer, buffer.length, {
     "Content-Type": contentType,
-    "Cache-Control": bucket === QR_PAYMENT_BUCKET ? "public, max-age=86400" : "private, no-store",
+    "Cache-Control":
+      bucket === QR_PAYMENT_BUCKET || bucket === EVENT_COVER_BUCKET
+        ? "public, max-age=86400"
+        : "private, no-store",
   });
   return objectName;
 }
