@@ -3,6 +3,7 @@ import { Event } from "../models/Event.js";
 import { Organization } from "../models/Organization.js";
 import { publicPaymentConfig } from "../lib/eventPayment.js";
 import { REGISTRATION_FEE_INR } from "../lib/razorpay.js";
+import { EVENT_COVER_BUCKET, getImageObject } from "../lib/minio.js";
 
 const router = Router();
 
@@ -58,6 +59,22 @@ router.get("/", async (req, res) => {
   } catch (err) {
     console.error("[events GET]", err);
     return res.status(500).json({ error: "Could not load events." });
+  }
+});
+
+router.get("/images/:key", async (req, res) => {
+  try {
+    const objectName = Buffer.from(req.params.key, "base64url").toString("utf8");
+    if (!objectName.startsWith("event-covers/")) {
+      return res.status(404).end();
+    }
+    const { stream, stat } = await getImageObject(EVENT_COVER_BUCKET, objectName);
+    res.setHeader("Content-Type", stat.metaData?.["content-type"] || "image/jpeg");
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    stream.on("error", () => res.destroy());
+    return stream.pipe(res);
+  } catch {
+    return res.status(404).end();
   }
 });
 

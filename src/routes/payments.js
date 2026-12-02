@@ -185,7 +185,7 @@ async function loadEventPayment(eventSlug) {
   };
 }
 
-function validateRegistrationBody(body) {
+async function validateRegistrationBody(body) {
   const {
     name,
     email,
@@ -228,9 +228,78 @@ function validateRegistrationBody(body) {
   }
 
   const eventSlug = trimStr(event?.slug).toLowerCase();
+  const eventDoc = await Event.findOne({ slug: eventSlug })
+    .select("category")
+    .lean();
+  const isJamForm = eventDoc?.category === "jam";
   const isMinimalForm =
     eventSlug === "band-explorers-vybe" ||
     String(body?.formMode || "").trim() === "minimal";
+
+  if (isJamForm) {
+    if (!isNonEmptyString(name) || !isNonEmptyString(phone)) {
+      return { error: "Name and mobile number are required." };
+    }
+
+    const normalizedEmail = trimStr(email).toLowerCase();
+    if (
+      normalizedEmail.length > FIELD_LIMITS.email ||
+      (normalizedEmail && !isValidEmail(normalizedEmail))
+    ) {
+      return { error: "Please provide a valid email address." };
+    }
+
+    const localPhoneDigits = trimStr(phone).replace(/\D/g, "");
+    if (!/^\d{10}$/.test(localPhoneDigits)) {
+      return { error: "Please provide a valid 10-digit mobile number." };
+    }
+    if (trimStr(name).length > FIELD_LIMITS.name) {
+      return { error: "Name is too long." };
+    }
+
+    const code = trimStr(countryCode) || "+91";
+    return {
+      data: {
+        name: name.trim(),
+        email: normalizedEmail,
+        phone: `${code} ${localPhoneDigits}`.trim(),
+        countryCode: code,
+        linkedin: "",
+        role: "",
+        company: "",
+        startupStage: "",
+        gtmChallenges: [],
+        leaveWith: [],
+        industry: "",
+        lookingFor: [],
+        offerCommunity: [],
+        wantToMeet: [],
+        canHelpWith: "",
+        biggestChallenge: "",
+        joinWhatsapp: false,
+        subscribeUpdates: false,
+        questions: "",
+        heardAboutEvent: "",
+        heardAboutEventOther: "",
+        ticketId: trimStr(ticketId).toLowerCase(),
+        formMode: "jam",
+        guests: [],
+        event: {
+          slug: event.slug.trim(),
+          category: "jam",
+          title: event.title.trim(),
+          dateISO: event.dateISO.trim(),
+          dateLabel: event.dateLabel.trim(),
+          time: event.time.trim(),
+          venue: event.venue.trim(),
+          city: event.city.trim(),
+          format: event.format.trim(),
+        },
+        mapsUrl: typeof event.mapsUrl === "string" ? event.mapsUrl : "",
+        localPhoneDigits,
+      },
+    };
+  }
 
   if (isMinimalForm) {
     if (
@@ -552,6 +621,22 @@ function validateRegistrationBody(body) {
   };
 }
 
+function duplicateRsvpFilter(data) {
+  const filter = { "event.slug": data.event.slug };
+  if (data.event.category === "jam") {
+    filter.$or = [{ phone: data.phone }];
+    if (data.email) filter.$or.push({ email: data.email });
+    return filter;
+  }
+  return { ...filter, email: data.email };
+}
+
+function duplicateRegistrationMessage(body) {
+  return body?.event?.category === "jam"
+    ? "You're already registered for this event with this mobile number or email."
+    : "You're already registered for this event with this email. You can still register for other meetups.";
+}
+
 router.post("/proof-upload", receiveProofImage, async (req, res) => {
   try {
     if (!req.file) {
@@ -637,7 +722,7 @@ router.get("/config", async (req, res) => {
 
 router.post("/create-order", async (req, res) => {
   try {
-    const validated = validateRegistrationBody(req.body);
+    const validated = await validateRegistrationBody(req.body);
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }
@@ -648,15 +733,11 @@ router.post("/create-order", async (req, res) => {
       return res.status(400).json({ error: "Please select a valid payment method." });
     }
 
-    const existing = await Rsvp.findOne({
-      email: data.email,
-      "event.slug": data.event.slug,
-    }).lean();
+    const existing = await Rsvp.findOne(duplicateRsvpFilter(data)).lean();
 
     if (existing) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(data),
       });
     }
 
@@ -713,7 +794,7 @@ router.post("/create-order", async (req, res) => {
 
 router.post("/manual-confirm", async (req, res) => {
   try {
-    const validated = validateRegistrationBody(req.body);
+    const validated = await validateRegistrationBody(req.body);
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }
@@ -749,15 +830,11 @@ router.post("/manual-confirm", async (req, res) => {
       });
     }
 
-    const existing = await Rsvp.findOne({
-      email: data.email,
-      "event.slug": data.event.slug,
-    }).lean();
+    const existing = await Rsvp.findOne(duplicateRsvpFilter(data)).lean();
 
     if (existing) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(data),
       });
     }
 
@@ -828,8 +905,7 @@ router.post("/manual-confirm", async (req, res) => {
     console.error("Manual confirm failed:", err);
     if (err?.code === 11000) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(req.body),
       });
     }
     return res.status(500).json({
@@ -859,7 +935,7 @@ router.post("/verify", async (req, res) => {
       return res.status(400).json({ error: "Payment verification failed." });
     }
 
-    const validated = validateRegistrationBody(req.body);
+    const validated = await validateRegistrationBody(req.body);
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }
@@ -921,8 +997,7 @@ router.post("/verify", async (req, res) => {
     console.error("Verify payment failed:", err);
     if (err?.code === 11000) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(req.body),
       });
     }
     return res.status(500).json({

@@ -3,40 +3,97 @@ import mongoose from "mongoose";
 const rsvpSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
-    email: { type: String, required: true, trim: true, lowercase: true },
+    email: {
+      type: String,
+      required: function () {
+        return this.event?.category !== "jam";
+      },
+      trim: true,
+      lowercase: true,
+    },
     phone: { type: String, required: true, trim: true },
     countryCode: { type: String, trim: true, default: "+91" },
-    linkedin: { type: String, required: true, trim: true },
-    role: { type: String, required: true, trim: true },
-    company: { type: String, required: true, trim: true },
-    startupStage: { type: String, required: true, trim: true },
+    linkedin: {
+      type: String,
+      required: function () {
+        return this.event?.category !== "jam";
+      },
+      trim: true,
+    },
+    role: {
+      type: String,
+      required: function () {
+        return this.event?.category !== "jam";
+      },
+      trim: true,
+    },
+    company: {
+      type: String,
+      required: function () {
+        return this.event?.category !== "jam";
+      },
+      trim: true,
+    },
+    startupStage: {
+      type: String,
+      required: function () {
+        return this.event?.category !== "jam";
+      },
+      trim: true,
+    },
     gtmChallenges: {
       type: [String],
       validate: {
-        validator: (v) => Array.isArray(v) && v.length === 3,
+        validator: function (v) {
+          return (
+            this.event?.category === "jam" ||
+            (Array.isArray(v) && v.length === 3)
+          );
+        },
         message: "Select exactly 3 GTM challenges.",
       },
     },
     leaveWith: {
       type: [String],
       validate: {
-        validator: (v) => Array.isArray(v) && v.length > 0,
+        validator: function (v) {
+          return (
+            this.event?.category === "jam" ||
+            (Array.isArray(v) && v.length > 0)
+          );
+        },
         message: "Select at least one leave-with option.",
       },
     },
-    industry: { type: String, required: true, trim: true },
+    industry: {
+      type: String,
+      required: function () {
+        return this.event?.category !== "jam";
+      },
+      trim: true,
+    },
     lookingFor: { type: [String], default: [] },
     offerCommunity: {
       type: [String],
       validate: {
-        validator: (v) => Array.isArray(v) && v.length > 0,
+        validator: function (v) {
+          return (
+            this.event?.category === "jam" ||
+            (Array.isArray(v) && v.length > 0)
+          );
+        },
         message: "Select at least one offer-community option.",
       },
     },
     wantToMeet: {
       type: [String],
       validate: {
-        validator: (v) => Array.isArray(v) && v.length > 0,
+        validator: function (v) {
+          return (
+            this.event?.category === "jam" ||
+            (Array.isArray(v) && v.length > 0)
+          );
+        },
         message: "Select at least one want-to-meet option.",
       },
     },
@@ -49,6 +106,7 @@ const rsvpSchema = new mongoose.Schema(
     heardAboutEventOther: { type: String, trim: true, default: "" },
     event: {
       slug: { type: String, required: true },
+      category: { type: String, enum: ["general", "jam"], default: "general" },
       title: { type: String, required: true },
       dateISO: { type: String, required: true },
       dateLabel: { type: String, required: true },
@@ -92,6 +150,21 @@ const rsvpSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-rsvpSchema.index({ email: 1, "event.slug": 1 }, { unique: true, name: "email_event_slug_unique" });
+rsvpSchema.index(
+  { email: 1, "event.slug": 1 },
+  {
+    unique: true,
+    name: "email_event_slug_unique",
+    partialFilterExpression: { email: { $type: "string", $gt: "" } },
+  },
+);
+rsvpSchema.index(
+  { phone: 1, "event.slug": 1 },
+  {
+    unique: true,
+    name: "phone_event_slug_unique",
+    partialFilterExpression: { "event.category": "jam" },
+  },
+);
 
 export const Rsvp = mongoose.model("Rsvp", rsvpSchema);
