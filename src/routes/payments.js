@@ -1,6 +1,7 @@
 import { Router } from "express";
 import multer from "multer";
 import { Rsvp } from "../models/Rsvp.js";
+import { Coupon } from "../models/Coupon.js";
 import { Event } from "../models/Event.js";
 import {
   sendPaymentReviewEmail,
@@ -13,6 +14,7 @@ import {
   verifyPaymentSignature,
 } from "../lib/razorpay.js";
 import { publicPaymentConfig, resolvePaymentTicket } from "../lib/eventPayment.js";
+import { resolveCoupon } from "../lib/coupons.js";
 import { isRoleAllowed } from "../lib/eventConfig.js";
 import {
   getImageObject,
@@ -720,6 +722,21 @@ router.get("/config", async (req, res) => {
   }
 });
 
+router.post("/coupon-quote", async (req, res) => {
+  const { eventDoc, payment } = await loadEventPayment(req.body?.eventSlug);
+  const ticket = resolvePaymentTicket(payment, req.body?.ticketId);
+  if (!eventDoc || !ticket || !trimStr(req.body?.couponCode)) {
+    return res.status(400).json({ error: "Choose a ticket and enter a coupon code." });
+  }
+  try {
+    const { discountInr, totalInr } = await resolveCoupon(req.body.couponCode, eventDoc.slug, ticket.amountInr);
+    if (totalInr < 1) return res.status(400).json({ error: "This pass requires a payable balance of at least ₹1." });
+    return res.json({ discountInr, totalInr });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
 router.post("/create-order", async (req, res) => {
   try {
     const validated = await validateRegistrationBody(req.body);
@@ -753,7 +770,20 @@ router.post("/create-order", async (req, res) => {
     const { keyId, client } = getRazorpayClient(
       razorpayMethod?.razorpayKeyId || "",
     );
-    const amountInr = payment.amountInr || REGISTRATION_FEE_INR;
+    const selectedTicket = resolvePaymentTicket(payment, data.ticketId);
+    const subtotalInr = selectedTicket?.amountInr || payment.amountInr || REGISTRATION_FEE_INR;
+    let coupon = null;
+    let discountInr = 0;
+    if (req.body?.couponCode) {
+      try {
+        const result = await resolveCoupon(req.body.couponCode, data.event.slug, subtotalInr);
+        coupon = result.coupon;
+        discountInr = result.discountInr;
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
+    const amountInr = Math.max(0, subtotalInr - discountInr);
     const amountPaise = Math.round(amountInr * 100);
     const receipt = `hfn_${Date.now().toString(36)}`.slice(0, 40);
 
@@ -766,6 +796,8 @@ router.post("/create-order", async (req, res) => {
         email: data.email,
         name: data.name,
         method,
+        couponCode: coupon?.code || "",
+        discountInr,
       },
     });
 
@@ -846,7 +878,7 @@ router.post("/manual-confirm", async (req, res) => {
     }
     const requiredGuests = Math.max(0, (selectedTicket?.memberCount || 1) - 1);
     const guests = Array.isArray(data.guests) ? data.guests : [];
-    if (requiredGuests > 0 && guests.length < requiredGuests) {
+    if (data.event.slug !== "casa-goa-new-year-rooftop-experience-2026" && requiredGuests > 0 && guests.length < requiredGuests) {
       return res.status(400).json({
         error: "Please provide details for the second member.",
       });
@@ -943,7 +975,30 @@ router.post("/verify", async (req, res) => {
     const { data } = validated;
     const method = trimStr(paymentMethod).toLowerCase();
     const { payment } = await loadEventPayment(data.event.slug);
-    const amountInr = payment.amountInr || REGISTRATION_FEE_INR;
+    const selectedTicket = resolvePaymentTicket(payment, data.ticketId);
+    const subtotalInr = selectedTicket?.amountInr || payment.amountInr || REGISTRATION_FEE_INR;
+    let coupon = null;
+    let discountInr = 0;
+    if (req.body?.couponCode) {
+      try {
+        const result = await resolveCoupon(req.body.couponCode, data.event.slug, subtotalInr);
+        coupon = result.coupon;
+        discountInr = result.discountInr;
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
+    const amountInr = Math.max(0, subtotalInr - discountInr);
+    if (coupon && coupon.usageLimit > 0) {
+      const claimed = await Coupon.findOneAndUpdate(
+        { _id: coupon._id, active: true, $or: [{ usageLimit: 0 }, { $expr: { $lt: ["$usageCount", "$usageLimit"] } }] },
+        { $inc: { usageCount: 1 } },
+        { new: true },
+      );
+      if (!claimed) return res.status(400).json({ error: "This coupon has just reached its usage limit." });
+    } else if (coupon) {
+      await Coupon.updateOne({ _id: coupon._id }, { $inc: { usageCount: 1 } });
+    }
 
     const rsvp = await Rsvp.create({
       name: data.name,
@@ -972,6 +1027,10 @@ router.post("/verify", async (req, res) => {
         status: "paid",
         amountInr,
         amountPaise: Math.round(amountInr * 100),
+        subtotalInr,
+        discountInr,
+        couponId: coupon?._id,
+        couponCode: coupon?.code || "",
         currency: payment.currency || "INR",
         method: PAYMENT_METHODS.has(method) ? method : "",
         provider: "razorpay",
