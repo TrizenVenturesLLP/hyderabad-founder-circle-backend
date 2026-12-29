@@ -139,3 +139,23 @@ export function publicPaymentConfig(payment, fallbackAmountInr = 99) {
         : "razorpay",
   };
 }
+
+/** Resolve quantities against the event's published prices and per-pass guest counts. */
+export function resolveTicketCart(payment, items, capacity) {
+  if (!Array.isArray(items) || !items.length || items.length > payment.tickets.length) return null;
+  const seen = new Set();
+  const lines = [];
+  let amountInr = 0;
+  let memberCount = 0;
+  for (const item of items) {
+    const ticket = resolvePaymentTicket(payment, item?.ticketId);
+    if (!ticket?.id || seen.has(ticket.id) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return null;
+    seen.add(ticket.id);
+    memberCount += ticket.memberCount * item.quantity;
+    amountInr += ticket.amountInr * item.quantity;
+    if (memberCount > capacity || !Number.isSafeInteger(amountInr)) return null;
+    lines.push({ ticketId: ticket.id, label: ticket.label, quantity: item.quantity, amountInr: ticket.amountInr, memberCount: ticket.memberCount });
+  }
+  lines.sort((a, b) => a.ticketId.localeCompare(b.ticketId));
+  return { id: lines.length === 1 ? lines[0].ticketId : "", label: lines.map(line => `${line.label} × ${line.quantity}`).join(", "), amountInr, memberCount, lines };
+}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
 import { Rsvp } from "../models/Rsvp.js";
@@ -13,7 +14,7 @@ import {
   REGISTRATION_FEE_INR,
   verifyPaymentSignature,
 } from "../lib/razorpay.js";
-import { publicPaymentConfig, resolvePaymentTicket } from "../lib/eventPayment.js";
+import { publicPaymentConfig, resolvePaymentTicket, resolveTicketCart } from "../lib/eventPayment.js";
 import { resolveCoupon } from "../lib/coupons.js";
 import { isRoleAllowed } from "../lib/eventConfig.js";
 import {
@@ -185,6 +186,16 @@ async function loadEventPayment(eventSlug) {
     eventDoc,
     payment: publicPaymentConfig(eventDoc?.payment, REGISTRATION_FEE_INR),
   };
+}
+
+function bookingTicket(eventDoc, payment, body) {
+  if (body.ticketItems === undefined) return resolvePaymentTicket(payment, body.ticketId);
+  if (!eventDoc || eventDoc.slug !== "casa-goa-new-year-rooftop-experience-2026") return null;
+  return resolveTicketCart(payment, body.ticketItems, eventDoc.seats || 70);
+}
+
+function cartFingerprint(ticket) {
+  return createHash("sha256").update(JSON.stringify(ticket.lines)).digest("hex");
 }
 
 async function validateRegistrationBody(body) {
@@ -724,7 +735,7 @@ router.get("/config", async (req, res) => {
 
 router.post("/coupon-quote", async (req, res) => {
   const { eventDoc, payment } = await loadEventPayment(req.body?.eventSlug);
-  const ticket = resolvePaymentTicket(payment, req.body?.ticketId);
+  const ticket = bookingTicket(eventDoc, payment, req.body);
   if (!eventDoc || !ticket || !trimStr(req.body?.couponCode)) {
     return res.status(400).json({ error: "Choose a ticket and enter a coupon code." });
   }
@@ -758,7 +769,7 @@ router.post("/create-order", async (req, res) => {
       });
     }
 
-    const { payment } = await loadEventPayment(data.event.slug);
+    const { eventDoc, payment } = await loadEventPayment(data.event.slug);
     if (!payment.hasRazorpay && payment.hasManualMethods) {
       return res.status(400).json({
         error:
@@ -770,7 +781,8 @@ router.post("/create-order", async (req, res) => {
     const { keyId, client } = getRazorpayClient(
       razorpayMethod?.razorpayKeyId || "",
     );
-    const selectedTicket = resolvePaymentTicket(payment, data.ticketId);
+    const selectedTicket = bookingTicket(eventDoc, payment, req.body);
+    if (!selectedTicket) return res.status(400).json({ error: "Choose valid ticket quantities within the event capacity." });
     const subtotalInr = selectedTicket?.amountInr || payment.amountInr || REGISTRATION_FEE_INR;
     let coupon = null;
     let discountInr = 0;
@@ -798,6 +810,7 @@ router.post("/create-order", async (req, res) => {
         method,
         couponCode: coupon?.code || "",
         discountInr,
+        ...(selectedTicket.lines ? { cart: cartFingerprint(selectedTicket) } : {}),
       },
     });
 
@@ -842,7 +855,7 @@ router.post("/manual-confirm", async (req, res) => {
       });
     }
 
-    const { payment } = await loadEventPayment(data.event.slug);
+    const { eventDoc, payment } = await loadEventPayment(data.event.slug);
     if (!payment.hasManualMethods) {
       return res.status(400).json({
         error: "Manual payment is not enabled for this event.",
@@ -870,7 +883,8 @@ router.post("/manual-confirm", async (req, res) => {
       });
     }
 
-    const selectedTicket = resolvePaymentTicket(payment, data.ticketId);
+    const selectedTicket = bookingTicket(eventDoc, payment, req.body);
+    if (!selectedTicket) return res.status(400).json({ error: "Choose valid ticket quantities within the event capacity." });
     if ((payment.tickets || []).length > 0 && !selectedTicket) {
       return res.status(400).json({
         error: "Please select a valid ticket option.",
@@ -918,6 +932,7 @@ router.post("/manual-confirm", async (req, res) => {
         provider: provider || "manual",
         proofUrl: proofKey,
         note,
+        ticketItems: selectedTicket.lines,
         ticketId: selectedTicket?.id || "",
         ticketLabel: selectedTicket?.label || "",
         memberCount: selectedTicket?.memberCount || 1,
@@ -974,8 +989,9 @@ router.post("/verify", async (req, res) => {
 
     const { data } = validated;
     const method = trimStr(paymentMethod).toLowerCase();
-    const { payment } = await loadEventPayment(data.event.slug);
-    const selectedTicket = resolvePaymentTicket(payment, data.ticketId);
+    const { eventDoc, payment } = await loadEventPayment(data.event.slug);
+    const selectedTicket = bookingTicket(eventDoc, payment, req.body);
+    if (!selectedTicket) return res.status(400).json({ error: "Choose valid ticket quantities within the event capacity." });
     const subtotalInr = selectedTicket?.amountInr || payment.amountInr || REGISTRATION_FEE_INR;
     let coupon = null;
     let discountInr = 0;
@@ -989,6 +1005,17 @@ router.post("/verify", async (req, res) => {
       }
     }
     const amountInr = Math.max(0, subtotalInr - discountInr);
+    if (eventDoc?.slug === "casa-goa-new-year-rooftop-experience-2026") {
+      const { client } = getRazorpayClient();
+      const order = await client.orders.fetch(orderId);
+      const expectedCart = selectedTicket.lines ? cartFingerprint(selectedTicket) : "";
+      if (Number(order.amount) !== Math.round(amountInr * 100) ||
+          order.notes?.eventSlug !== data.event.slug || order.notes?.email !== data.email ||
+          (order.notes?.cart || "") !== expectedCart ||
+          (order.notes?.couponCode || "") !== (coupon?.code || "")) {
+        return res.status(400).json({ error: "The payment order does not match this booking." });
+      }
+    }
     if (coupon && coupon.usageLimit > 0) {
       const claimed = await Coupon.findOneAndUpdate(
         { _id: coupon._id, active: true, $or: [{ usageLimit: 0 }, { $expr: { $lt: ["$usageCount", "$usageLimit"] } }] },
@@ -1025,6 +1052,10 @@ router.post("/verify", async (req, res) => {
       event: data.event,
       payment: {
         status: "paid",
+        ticketItems: selectedTicket.lines,
+        ticketId: selectedTicket.id,
+        ticketLabel: selectedTicket.label,
+        memberCount: selectedTicket.memberCount,
         amountInr,
         amountPaise: Math.round(amountInr * 100),
         subtotalInr,

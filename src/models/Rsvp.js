@@ -133,6 +133,7 @@ const rsvpSchema = new mongoose.Schema(
       proofUrl: { type: String, trim: true, default: "" },
       note: { type: String, trim: true, default: "" },
       ticketId: { type: String, trim: true, default: "" },
+      ticketItems: [{ _id: false, ticketId: String, label: String, quantity: Number, amountInr: Number, memberCount: Number }],
       ticketLabel: { type: String, trim: true, default: "" },
       memberCount: { type: Number, default: 1 },
       razorpayOrderId: { type: String, trim: true, default: "" },
