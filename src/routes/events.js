@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { Event } from "../models/Event.js";
 import { Organization } from "../models/Organization.js";
-import { publicPaymentConfig } from "../lib/eventPayment.js";
+import { paymentForEvent, publicPaymentConfig } from "../lib/eventPayment.js";
 import { REGISTRATION_FEE_INR } from "../lib/razorpay.js";
 import { EVENT_COVER_BUCKET, getImageObject } from "../lib/minio.js";
 
@@ -24,7 +24,7 @@ async function withOrganization(items) {
 
   return items.map((e) => {
     const org = e.organizationId ? byId[String(e.organizationId)] : null;
-    const payment = publicPaymentConfig(e.payment, REGISTRATION_FEE_INR);
+    const payment = publicPaymentConfig(paymentForEvent(e), REGISTRATION_FEE_INR);
     return {
       ...e,
       organization: org

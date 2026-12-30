@@ -9,6 +9,26 @@ const METHOD_TYPES = new Set([
   "other",
 ]);
 
+const CASA_GOA_EVENT_SLUG = "casa-goa-new-year-rooftop-experience-2026";
+const CASA_GOA_TICKETS = [
+  { id: "female-entry", label: "Female Entry Pass", amountInr: 599, memberCount: 1 },
+  { id: "male-entry", label: "Male Entry Pass", amountInr: 799, memberCount: 1 },
+  { id: "couple-entry", label: "Couple Entry Pass", amountInr: 1199, memberCount: 2 },
+  { id: "female-unlimited", label: "Female Unlimited Pass", amountInr: 1999, memberCount: 1 },
+  { id: "male-unlimited", label: "Male Unlimited Pass", amountInr: 2999, memberCount: 1 },
+  { id: "couple-unlimited", label: "Couple Unlimited Pass", amountInr: 4999, memberCount: 2 },
+];
+
+export function paymentForEvent(eventDoc) {
+  if (!eventDoc) return undefined;
+  if (eventDoc.slug !== CASA_GOA_EVENT_SLUG) return eventDoc.payment;
+  return {
+    ...(eventDoc.payment || {}),
+    amountInr: CASA_GOA_TICKETS[0].amountInr,
+    tickets: CASA_GOA_TICKETS.map((ticket) => ({ ...ticket })),
+  };
+}
+
 function sanitizeTickets(rawTickets) {
   if (!Array.isArray(rawTickets)) return [];
   return rawTickets

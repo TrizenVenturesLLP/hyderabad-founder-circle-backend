@@ -14,7 +14,12 @@ import {
   REGISTRATION_FEE_INR,
   verifyPaymentSignature,
 } from "../lib/razorpay.js";
-import { publicPaymentConfig, resolvePaymentTicket, resolveTicketCart } from "../lib/eventPayment.js";
+import {
+  paymentForEvent,
+  publicPaymentConfig,
+  resolvePaymentTicket,
+  resolveTicketCart,
+} from "../lib/eventPayment.js";
 import { resolveCoupon } from "../lib/coupons.js";
 import { isRoleAllowed } from "../lib/eventConfig.js";
 import {
@@ -184,7 +189,7 @@ async function loadEventPayment(eventSlug) {
   const eventDoc = await Event.findOne({ slug }).lean();
   return {
     eventDoc,
-    payment: publicPaymentConfig(eventDoc?.payment, REGISTRATION_FEE_INR),
+    payment: publicPaymentConfig(paymentForEvent(eventDoc), REGISTRATION_FEE_INR),
   };
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveTicketCart } from "./eventPayment.js";
+import { paymentForEvent, resolveTicketCart } from "./eventPayment.js";
 
 const payment = {
   tickets: [
@@ -45,4 +45,40 @@ test("rejects invalid quantities, duplicate ticket lines, and carts over capacit
     null,
   );
   assert.equal(resolveTicketCart(payment, [{ ticketId: "couple", quantity: 2 }], 3), null);
+});
+
+test("publishes only the updated Casa Goa passes and calculates their prices", () => {
+  const updated = paymentForEvent({
+    slug: "casa-goa-new-year-rooftop-experience-2026",
+    payment: { amountInr: 3999, tickets: payment.tickets },
+  });
+
+  assert.deepEqual(
+    updated.tickets.map(({ id, label, amountInr, memberCount }) => ({
+      id,
+      label,
+      amountInr,
+      memberCount,
+    })),
+    [
+      { id: "female-entry", label: "Female Entry Pass", amountInr: 599, memberCount: 1 },
+      { id: "male-entry", label: "Male Entry Pass", amountInr: 799, memberCount: 1 },
+      { id: "couple-entry", label: "Couple Entry Pass", amountInr: 1199, memberCount: 2 },
+      { id: "female-unlimited", label: "Female Unlimited Pass", amountInr: 1999, memberCount: 1 },
+      { id: "male-unlimited", label: "Male Unlimited Pass", amountInr: 2999, memberCount: 1 },
+      { id: "couple-unlimited", label: "Couple Unlimited Pass", amountInr: 4999, memberCount: 2 },
+    ],
+  );
+  assert.equal(updated.amountInr, 599);
+  assert.equal(
+    resolveTicketCart(
+      updated,
+      [
+        { ticketId: "female-entry", quantity: 1 },
+        { ticketId: "couple-unlimited", quantity: 1 },
+      ],
+      70,
+    ).amountInr,
+    5598,
+  );
 });
