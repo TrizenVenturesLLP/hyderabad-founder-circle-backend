@@ -1,7 +1,8 @@
 import { Rsvp } from "../models/Rsvp.js";
 
 /**
- * Uniqueness is per email + event slug (same person can RSVP to July and August).
+ * General registrations are unique by email; Jam registrations also use phone
+ * because email is optional.
  * Drop any leftover email-only unique index from older schemas.
  */
 export async function ensureRsvpIndexes() {
@@ -26,7 +27,5 @@ export async function ensureRsvpIndexes() {
   }
 
   await Rsvp.syncIndexes();
-  console.log(
-    "[rsvp-indexes] Ensured unique index on email + event.slug (per-event registration).",
-  );
+  console.log("[rsvp-indexes] Ensured per-event email and Jam phone indexes.");
 }

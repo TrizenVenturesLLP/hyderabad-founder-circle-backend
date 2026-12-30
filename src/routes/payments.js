@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
 import { Rsvp } from "../models/Rsvp.js";
+import { Coupon } from "../models/Coupon.js";
 import { Event } from "../models/Event.js";
 import {
   sendPaymentReviewEmail,
@@ -12,7 +14,13 @@ import {
   REGISTRATION_FEE_INR,
   verifyPaymentSignature,
 } from "../lib/razorpay.js";
-import { publicPaymentConfig, resolvePaymentTicket } from "../lib/eventPayment.js";
+import {
+  paymentForEvent,
+  publicPaymentConfig,
+  resolvePaymentTicket,
+  resolveTicketCart,
+} from "../lib/eventPayment.js";
+import { resolveCoupon } from "../lib/coupons.js";
 import { isRoleAllowed } from "../lib/eventConfig.js";
 import {
   getImageObject,
@@ -181,11 +189,21 @@ async function loadEventPayment(eventSlug) {
   const eventDoc = await Event.findOne({ slug }).lean();
   return {
     eventDoc,
-    payment: publicPaymentConfig(eventDoc?.payment, REGISTRATION_FEE_INR),
+    payment: publicPaymentConfig(paymentForEvent(eventDoc), REGISTRATION_FEE_INR),
   };
 }
 
-function validateRegistrationBody(body) {
+function bookingTicket(eventDoc, payment, body) {
+  if (body.ticketItems === undefined) return resolvePaymentTicket(payment, body.ticketId);
+  if (!eventDoc || eventDoc.slug !== "casa-goa-new-year-rooftop-experience-2026") return null;
+  return resolveTicketCart(payment, body.ticketItems, eventDoc.seats || 70);
+}
+
+function cartFingerprint(ticket) {
+  return createHash("sha256").update(JSON.stringify(ticket.lines)).digest("hex");
+}
+
+async function validateRegistrationBody(body) {
   const {
     name,
     email,
@@ -228,9 +246,78 @@ function validateRegistrationBody(body) {
   }
 
   const eventSlug = trimStr(event?.slug).toLowerCase();
+  const eventDoc = await Event.findOne({ slug: eventSlug })
+    .select("category")
+    .lean();
+  const isJamForm = eventDoc?.category === "jam";
   const isMinimalForm =
     eventSlug === "band-explorers-vybe" ||
     String(body?.formMode || "").trim() === "minimal";
+
+  if (isJamForm) {
+    if (!isNonEmptyString(name) || !isNonEmptyString(phone)) {
+      return { error: "Name and mobile number are required." };
+    }
+
+    const normalizedEmail = trimStr(email).toLowerCase();
+    if (
+      normalizedEmail.length > FIELD_LIMITS.email ||
+      (normalizedEmail && !isValidEmail(normalizedEmail))
+    ) {
+      return { error: "Please provide a valid email address." };
+    }
+
+    const localPhoneDigits = trimStr(phone).replace(/\D/g, "");
+    if (!/^\d{10}$/.test(localPhoneDigits)) {
+      return { error: "Please provide a valid 10-digit mobile number." };
+    }
+    if (trimStr(name).length > FIELD_LIMITS.name) {
+      return { error: "Name is too long." };
+    }
+
+    const code = trimStr(countryCode) || "+91";
+    return {
+      data: {
+        name: name.trim(),
+        email: normalizedEmail,
+        phone: `${code} ${localPhoneDigits}`.trim(),
+        countryCode: code,
+        linkedin: "",
+        role: "",
+        company: "",
+        startupStage: "",
+        gtmChallenges: [],
+        leaveWith: [],
+        industry: "",
+        lookingFor: [],
+        offerCommunity: [],
+        wantToMeet: [],
+        canHelpWith: "",
+        biggestChallenge: "",
+        joinWhatsapp: false,
+        subscribeUpdates: false,
+        questions: "",
+        heardAboutEvent: "",
+        heardAboutEventOther: "",
+        ticketId: trimStr(ticketId).toLowerCase(),
+        formMode: "jam",
+        guests: [],
+        event: {
+          slug: event.slug.trim(),
+          category: "jam",
+          title: event.title.trim(),
+          dateISO: event.dateISO.trim(),
+          dateLabel: event.dateLabel.trim(),
+          time: event.time.trim(),
+          venue: event.venue.trim(),
+          city: event.city.trim(),
+          format: event.format.trim(),
+        },
+        mapsUrl: typeof event.mapsUrl === "string" ? event.mapsUrl : "",
+        localPhoneDigits,
+      },
+    };
+  }
 
   if (isMinimalForm) {
     if (
@@ -552,6 +639,22 @@ function validateRegistrationBody(body) {
   };
 }
 
+function duplicateRsvpFilter(data) {
+  const filter = { "event.slug": data.event.slug };
+  if (data.event.category === "jam") {
+    filter.$or = [{ phone: data.phone }];
+    if (data.email) filter.$or.push({ email: data.email });
+    return filter;
+  }
+  return { ...filter, email: data.email };
+}
+
+function duplicateRegistrationMessage(body) {
+  return body?.event?.category === "jam"
+    ? "You're already registered for this event with this mobile number or email."
+    : "You're already registered for this event with this email. You can still register for other meetups.";
+}
+
 router.post("/proof-upload", receiveProofImage, async (req, res) => {
   try {
     if (!req.file) {
@@ -635,9 +738,24 @@ router.get("/config", async (req, res) => {
   }
 });
 
+router.post("/coupon-quote", async (req, res) => {
+  const { eventDoc, payment } = await loadEventPayment(req.body?.eventSlug);
+  const ticket = bookingTicket(eventDoc, payment, req.body);
+  if (!eventDoc || !ticket || !trimStr(req.body?.couponCode)) {
+    return res.status(400).json({ error: "Choose a ticket and enter a coupon code." });
+  }
+  try {
+    const { discountInr, totalInr } = await resolveCoupon(req.body.couponCode, eventDoc.slug, ticket.amountInr);
+    if (totalInr < 1) return res.status(400).json({ error: "This pass requires a payable balance of at least ₹1." });
+    return res.json({ discountInr, totalInr });
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+});
+
 router.post("/create-order", async (req, res) => {
   try {
-    const validated = validateRegistrationBody(req.body);
+    const validated = await validateRegistrationBody(req.body);
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }
@@ -648,19 +766,15 @@ router.post("/create-order", async (req, res) => {
       return res.status(400).json({ error: "Please select a valid payment method." });
     }
 
-    const existing = await Rsvp.findOne({
-      email: data.email,
-      "event.slug": data.event.slug,
-    }).lean();
+    const existing = await Rsvp.findOne(duplicateRsvpFilter(data)).lean();
 
     if (existing) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(data),
       });
     }
 
-    const { payment } = await loadEventPayment(data.event.slug);
+    const { eventDoc, payment } = await loadEventPayment(data.event.slug);
     if (!payment.hasRazorpay && payment.hasManualMethods) {
       return res.status(400).json({
         error:
@@ -672,7 +786,21 @@ router.post("/create-order", async (req, res) => {
     const { keyId, client } = getRazorpayClient(
       razorpayMethod?.razorpayKeyId || "",
     );
-    const amountInr = payment.amountInr || REGISTRATION_FEE_INR;
+    const selectedTicket = bookingTicket(eventDoc, payment, req.body);
+    if (!selectedTicket) return res.status(400).json({ error: "Choose valid ticket quantities within the event capacity." });
+    const subtotalInr = selectedTicket?.amountInr || payment.amountInr || REGISTRATION_FEE_INR;
+    let coupon = null;
+    let discountInr = 0;
+    if (req.body?.couponCode) {
+      try {
+        const result = await resolveCoupon(req.body.couponCode, data.event.slug, subtotalInr);
+        coupon = result.coupon;
+        discountInr = result.discountInr;
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
+    const amountInr = Math.max(0, subtotalInr - discountInr);
     const amountPaise = Math.round(amountInr * 100);
     const receipt = `hfn_${Date.now().toString(36)}`.slice(0, 40);
 
@@ -685,6 +813,9 @@ router.post("/create-order", async (req, res) => {
         email: data.email,
         name: data.name,
         method,
+        couponCode: coupon?.code || "",
+        discountInr,
+        ...(selectedTicket.lines ? { cart: cartFingerprint(selectedTicket) } : {}),
       },
     });
 
@@ -713,7 +844,7 @@ router.post("/create-order", async (req, res) => {
 
 router.post("/manual-confirm", async (req, res) => {
   try {
-    const validated = validateRegistrationBody(req.body);
+    const validated = await validateRegistrationBody(req.body);
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }
@@ -729,7 +860,7 @@ router.post("/manual-confirm", async (req, res) => {
       });
     }
 
-    const { payment } = await loadEventPayment(data.event.slug);
+    const { eventDoc, payment } = await loadEventPayment(data.event.slug);
     if (!payment.hasManualMethods) {
       return res.status(400).json({
         error: "Manual payment is not enabled for this event.",
@@ -749,19 +880,16 @@ router.post("/manual-confirm", async (req, res) => {
       });
     }
 
-    const existing = await Rsvp.findOne({
-      email: data.email,
-      "event.slug": data.event.slug,
-    }).lean();
+    const existing = await Rsvp.findOne(duplicateRsvpFilter(data)).lean();
 
     if (existing) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(data),
       });
     }
 
-    const selectedTicket = resolvePaymentTicket(payment, data.ticketId);
+    const selectedTicket = bookingTicket(eventDoc, payment, req.body);
+    if (!selectedTicket) return res.status(400).json({ error: "Choose valid ticket quantities within the event capacity." });
     if ((payment.tickets || []).length > 0 && !selectedTicket) {
       return res.status(400).json({
         error: "Please select a valid ticket option.",
@@ -769,7 +897,7 @@ router.post("/manual-confirm", async (req, res) => {
     }
     const requiredGuests = Math.max(0, (selectedTicket?.memberCount || 1) - 1);
     const guests = Array.isArray(data.guests) ? data.guests : [];
-    if (requiredGuests > 0 && guests.length < requiredGuests) {
+    if (data.event.slug !== "casa-goa-new-year-rooftop-experience-2026" && requiredGuests > 0 && guests.length < requiredGuests) {
       return res.status(400).json({
         error: "Please provide details for the second member.",
       });
@@ -809,6 +937,7 @@ router.post("/manual-confirm", async (req, res) => {
         provider: provider || "manual",
         proofUrl: proofKey,
         note,
+        ticketItems: selectedTicket.lines,
         ticketId: selectedTicket?.id || "",
         ticketLabel: selectedTicket?.label || "",
         memberCount: selectedTicket?.memberCount || 1,
@@ -828,8 +957,7 @@ router.post("/manual-confirm", async (req, res) => {
     console.error("Manual confirm failed:", err);
     if (err?.code === 11000) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(req.body),
       });
     }
     return res.status(500).json({
@@ -859,15 +987,50 @@ router.post("/verify", async (req, res) => {
       return res.status(400).json({ error: "Payment verification failed." });
     }
 
-    const validated = validateRegistrationBody(req.body);
+    const validated = await validateRegistrationBody(req.body);
     if (validated.error) {
       return res.status(400).json({ error: validated.error });
     }
 
     const { data } = validated;
     const method = trimStr(paymentMethod).toLowerCase();
-    const { payment } = await loadEventPayment(data.event.slug);
-    const amountInr = payment.amountInr || REGISTRATION_FEE_INR;
+    const { eventDoc, payment } = await loadEventPayment(data.event.slug);
+    const selectedTicket = bookingTicket(eventDoc, payment, req.body);
+    if (!selectedTicket) return res.status(400).json({ error: "Choose valid ticket quantities within the event capacity." });
+    const subtotalInr = selectedTicket?.amountInr || payment.amountInr || REGISTRATION_FEE_INR;
+    let coupon = null;
+    let discountInr = 0;
+    if (req.body?.couponCode) {
+      try {
+        const result = await resolveCoupon(req.body.couponCode, data.event.slug, subtotalInr);
+        coupon = result.coupon;
+        discountInr = result.discountInr;
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
+    const amountInr = Math.max(0, subtotalInr - discountInr);
+    if (eventDoc?.slug === "casa-goa-new-year-rooftop-experience-2026") {
+      const { client } = getRazorpayClient();
+      const order = await client.orders.fetch(orderId);
+      const expectedCart = selectedTicket.lines ? cartFingerprint(selectedTicket) : "";
+      if (Number(order.amount) !== Math.round(amountInr * 100) ||
+          order.notes?.eventSlug !== data.event.slug || order.notes?.email !== data.email ||
+          (order.notes?.cart || "") !== expectedCart ||
+          (order.notes?.couponCode || "") !== (coupon?.code || "")) {
+        return res.status(400).json({ error: "The payment order does not match this booking." });
+      }
+    }
+    if (coupon && coupon.usageLimit > 0) {
+      const claimed = await Coupon.findOneAndUpdate(
+        { _id: coupon._id, active: true, $or: [{ usageLimit: 0 }, { $expr: { $lt: ["$usageCount", "$usageLimit"] } }] },
+        { $inc: { usageCount: 1 } },
+        { new: true },
+      );
+      if (!claimed) return res.status(400).json({ error: "This coupon has just reached its usage limit." });
+    } else if (coupon) {
+      await Coupon.updateOne({ _id: coupon._id }, { $inc: { usageCount: 1 } });
+    }
 
     const rsvp = await Rsvp.create({
       name: data.name,
@@ -894,8 +1057,16 @@ router.post("/verify", async (req, res) => {
       event: data.event,
       payment: {
         status: "paid",
+        ticketItems: selectedTicket.lines,
+        ticketId: selectedTicket.id,
+        ticketLabel: selectedTicket.label,
+        memberCount: selectedTicket.memberCount,
         amountInr,
         amountPaise: Math.round(amountInr * 100),
+        subtotalInr,
+        discountInr,
+        couponId: coupon?._id,
+        couponCode: coupon?.code || "",
         currency: payment.currency || "INR",
         method: PAYMENT_METHODS.has(method) ? method : "",
         provider: "razorpay",
@@ -921,8 +1092,7 @@ router.post("/verify", async (req, res) => {
     console.error("Verify payment failed:", err);
     if (err?.code === 11000) {
       return res.status(409).json({
-        error:
-          "You're already registered for this event with this email. You can still register for other meetups.",
+        error: duplicateRegistrationMessage(req.body),
       });
     }
     return res.status(500).json({

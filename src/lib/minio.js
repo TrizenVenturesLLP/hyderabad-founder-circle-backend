@@ -26,6 +26,10 @@ export const TRANSACTION_PROOF_BUCKET = (
 export const QR_PAYMENT_BUCKET = (
   process.env.MINIO_QR_PAYMENT_BUCKET_NAME || "qr-image"
 ).toLowerCase();
+export const EVENT_COVER_BUCKET = (
+  process.env.MINIO_EVENT_COVER_BUCKET_NAME || "event-covers"
+).toLowerCase();
+export const CERTIFICATES_BUCKET = "certificates";
 
 const ensuredBuckets = new Set();
 
@@ -51,7 +55,10 @@ export async function uploadImage({ bucket, buffer, contentType, prefix }) {
   const objectName = `${prefix}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.${extensionFor(contentType)}`;
   await client.putObject(bucket, objectName, buffer, buffer.length, {
     "Content-Type": contentType,
-    "Cache-Control": bucket === QR_PAYMENT_BUCKET ? "public, max-age=86400" : "private, no-store",
+    "Cache-Control":
+      bucket === QR_PAYMENT_BUCKET || bucket === EVENT_COVER_BUCKET
+        ? "public, max-age=86400"
+        : "private, no-store",
   });
   return objectName;
 }
@@ -60,6 +67,34 @@ export async function getPrivateImageUrl(bucket, objectName, expirySeconds = 900
   if (!objectName) return "";
   await ensureBucket(bucket);
   return client.presignedGetObject(bucket, objectName, expirySeconds);
+}
+
+export async function uploadPrivatePdf({ bucket, objectName, buffer }) {
+  if (bucket !== CERTIFICATES_BUCKET) {
+    await ensureBucket(bucket);
+  }
+  await client.putObject(bucket, objectName, buffer, buffer.length, {
+    "Content-Type": "application/pdf",
+    "Cache-Control": "private, no-store",
+  });
+}
+
+export async function getPrivateObjectUrl(
+  bucket,
+  objectName,
+  { expirySeconds = 900, disposition = "inline" } = {},
+) {
+  if (!objectName) return "";
+  if (!["inline", "attachment"].includes(disposition)) {
+    throw new Error("Invalid object disposition.");
+  }
+  if (bucket !== CERTIFICATES_BUCKET) {
+    await ensureBucket(bucket);
+  }
+  return client.presignedGetObject(bucket, objectName, expirySeconds, {
+    "response-content-disposition": `${disposition}; filename="participation-certificate.pdf"`,
+    "response-content-type": "application/pdf",
+  });
 }
 
 export async function getImageObject(bucket, objectName) {

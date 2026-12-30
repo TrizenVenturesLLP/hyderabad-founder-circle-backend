@@ -9,6 +9,26 @@ const METHOD_TYPES = new Set([
   "other",
 ]);
 
+const CASA_GOA_EVENT_SLUG = "casa-goa-new-year-rooftop-experience-2026";
+const CASA_GOA_TICKETS = [
+  { id: "female-entry", label: "Female Entry Pass", amountInr: 599, memberCount: 1 },
+  { id: "male-entry", label: "Male Entry Pass", amountInr: 799, memberCount: 1 },
+  { id: "couple-entry", label: "Couple Entry Pass", amountInr: 1199, memberCount: 2 },
+  { id: "female-unlimited", label: "Female Unlimited Pass", amountInr: 1999, memberCount: 1 },
+  { id: "male-unlimited", label: "Male Unlimited Pass", amountInr: 2999, memberCount: 1 },
+  { id: "couple-unlimited", label: "Couple Unlimited Pass", amountInr: 4999, memberCount: 2 },
+];
+
+export function paymentForEvent(eventDoc) {
+  if (!eventDoc) return undefined;
+  if (eventDoc.slug !== CASA_GOA_EVENT_SLUG) return eventDoc.payment;
+  return {
+    ...(eventDoc.payment || {}),
+    amountInr: CASA_GOA_TICKETS[0].amountInr,
+    tickets: CASA_GOA_TICKETS.map((ticket) => ({ ...ticket })),
+  };
+}
+
 function sanitizeTickets(rawTickets) {
   if (!Array.isArray(rawTickets)) return [];
   return rawTickets
@@ -138,4 +158,24 @@ export function publicPaymentConfig(payment, fallbackAmountInr = 99) {
         ? "manual"
         : "razorpay",
   };
+}
+
+/** Resolve quantities against the event's published prices and per-pass guest counts. */
+export function resolveTicketCart(payment, items, capacity) {
+  if (!Array.isArray(items) || !items.length || items.length > payment.tickets.length) return null;
+  const seen = new Set();
+  const lines = [];
+  let amountInr = 0;
+  let memberCount = 0;
+  for (const item of items) {
+    const ticket = resolvePaymentTicket(payment, item?.ticketId);
+    if (!ticket?.id || seen.has(ticket.id) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return null;
+    seen.add(ticket.id);
+    memberCount += ticket.memberCount * item.quantity;
+    amountInr += ticket.amountInr * item.quantity;
+    if (memberCount > capacity || !Number.isSafeInteger(amountInr)) return null;
+    lines.push({ ticketId: ticket.id, label: ticket.label, quantity: item.quantity, amountInr: ticket.amountInr, memberCount: ticket.memberCount });
+  }
+  lines.sort((a, b) => a.ticketId.localeCompare(b.ticketId));
+  return { id: lines.length === 1 ? lines[0].ticketId : "", label: lines.map(line => `${line.label} × ${line.quantity}`).join(", "), amountInr, memberCount, lines };
 }
