@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { HackathonParticipantAccount } from "../models/HackathonParticipantAccount.js";
+import { HackathonProgram } from "../models/HackathonProgram.js";
 
 const WEB_APP_URL = process.env.WEB_APP_URL || "https://ty.trizenventures.com";
 export const PASSWORD_SETUP_TTL_MS = 10 * 60 * 1000;
@@ -8,9 +9,13 @@ export function hashSetupToken(token) {
   return crypto.createHash("sha256").update(String(token)).digest("hex");
 }
 
-export function hackathonLoginUrl(email = "") {
+export function hackathonLoginUrl(email = "", hackathonSlug = "") {
   const base = `${WEB_APP_URL.replace(/\/$/, "")}/hackathon/login`;
-  return email ? `${base}?email=${encodeURIComponent(email)}` : base;
+  const params = new URLSearchParams();
+  if (email) params.set("email", email);
+  if (hackathonSlug) params.set("event", hackathonSlug);
+  const query = params.toString();
+  return query ? `${base}?${query}` : base;
 }
 
 /**
@@ -37,9 +42,11 @@ export async function issuePasswordSetupLink({ hackathonId, email, force = false
   account.lastLinkSentAt = new Date();
   await account.save();
 
+  const program = await HackathonProgram.findById(hackathonId).select("slug").lean();
+  const eventQuery = program?.slug ? `?event=${encodeURIComponent(program.slug)}` : "";
   return {
     hasPassword: Boolean(account.passwordHash),
-    url: `${WEB_APP_URL.replace(/\/$/, "")}/hackathon/set-password#token=${encodeURIComponent(rawToken)}`,
+    url: `${WEB_APP_URL.replace(/\/$/, "")}/hackathon/set-password${eventQuery}#token=${encodeURIComponent(rawToken)}`,
     expiresAt,
   };
 }

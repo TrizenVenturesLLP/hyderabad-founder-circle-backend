@@ -23,11 +23,13 @@ import { teamRoundOutcome } from "../services/hackathonLeaderboard.js";
 import {
   isPlatformAdmin,
   requireAdmin,
+  requireHackathonParticipant,
   signHackathonParticipantToken,
 } from "../middleware/auth.js";
 
 /** Includes the Team Lead. */
 const MAX_TEAM_MEMBERS = 6;
+const MAX_TEAMS_PER_STATEMENT = 3;
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -52,9 +54,17 @@ const upload = multer({
 const hackathonRouter = Router();
 const CURRENT_HACKATHON_SLUG = "ai-hack-x-mrdu-2026";
 
+async function findHackathonProgram(slug) {
+  const requestedSlug = String(slug || CURRENT_HACKATHON_SLUG).trim().toLowerCase();
+  return HackathonProgram.findOne({ slug: requestedSlug }).select("_id slug name");
+}
+
 async function requireCurrentHackathonAdmin(req, res, next) {
   try {
-    const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG });
+    const slug = typeof req.query.hackathon === "string"
+      ? req.query.hackathon
+      : CURRENT_HACKATHON_SLUG;
+    const program = await HackathonProgram.findOne({ slug });
     if (!program) return res.status(503).json({ message: "Hackathon is not configured." });
     if (
       !isPlatformAdmin(req) &&
@@ -72,21 +82,24 @@ async function requireCurrentHackathonAdmin(req, res, next) {
 
 const ALLOWED_DOMAIN_IDS = ["ui-ux", "web-dev", "vibe-coding", "agentic-ai"];
 
-function parseDomainIds(source) {
+function parseDomainIds(source, slug) {
+  const allowed = slug === "trzn-niat-2027"
+    ? ["artificial-intelligence", "cybersecurity", "emerging-technologies"]
+    : ALLOWED_DOMAIN_IDS;
   const raw =
     Array.isArray(source?.domainIds) && source.domainIds.length
       ? source.domainIds
       : [source?.domainId];
   const ids = [...new Set(raw.map((value) => String(value || "").trim()).filter(Boolean))];
-  return ids.length && ids.every((id) => ALLOWED_DOMAIN_IDS.includes(id)) ? ids : null;
+  return ids.length && ids.every((id) => allowed.includes(id)) ? ids : null;
 }
 
 function normalizePhone(phone) {
   return String(phone || "").replace(/\D/g, "");
 }
 
-async function findParticipantTeam(email, phone) {
-  const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
+async function findParticipantTeam(email, phone, hackathonSlug = CURRENT_HACKATHON_SLUG) {
+  const program = await findHackathonProgram(hackathonSlug);
   if (!program) return null;
   const normalizedPhone = normalizePhone(phone);
   const teams = await Hackathon.find({
@@ -134,8 +147,8 @@ async function teamProposalState(team) {
 
 hackathonRouter.post("/register", async (req, res) => {
   try {
-    const { team_name, lead_name, email, phone, members } = req.body;
-    const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
+    const { hackathonSlug, team_name, lead_name, email, phone, members } = req.body;
+    const program = await findHackathonProgram(hackathonSlug);
     if (!program) return res.status(503).json({ message: "Hackathon registration is unavailable." });
 
     if (
@@ -218,6 +231,7 @@ function participantProfile(team, email) {
 
 hackathonRouter.post("/login", async (req, res) => {
   try {
+    const hackathonSlug = String(req.body?.hackathonSlug || CURRENT_HACKATHON_SLUG);
     const email = String(req.body?.email || "").trim().toLowerCase();
     const password = String(req.body?.password || "");
 
@@ -225,7 +239,7 @@ hackathonRouter.post("/login", async (req, res) => {
       return res.status(400).json({ message: "Email and password are required." });
     }
 
-    const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
+    const program = await findHackathonProgram(hackathonSlug);
     const team = program ? await findTeamByParticipantEmail(program._id, email) : null;
     if (!team) {
       return res.status(401).json({ message: "Invalid email or password." });
@@ -251,6 +265,7 @@ hackathonRouter.post("/login", async (req, res) => {
 
     return res.status(200).json({
       message: "Login is successful",
+      hackathonSlug: program.slug,
       token: signHackathonParticipantToken(account),
       team,
       profile: participantProfile(team, email),
@@ -279,11 +294,13 @@ hackathonRouter.post("/password/validate", async (req, res) => {
         message: "This email is no longer part of a registered team.",
       });
     }
+    const program = await HackathonProgram.findById(account.hackathonId).select("slug").lean();
     return res.status(200).json({
       email: account.normalizedEmail,
       name: participantProfile(team, account.normalizedEmail).name,
       teamName: team.team_name,
       hasPassword: Boolean(account.passwordHash),
+      hackathonSlug: program?.slug || CURRENT_HACKATHON_SLUG,
     });
   } catch (error) {
     console.error("Hackathon password link validation error:", error);
@@ -345,12 +362,13 @@ hackathonRouter.post("/password/set", async (req, res) => {
 
 hackathonRouter.post("/password/request-link", async (req, res) => {
   try {
+    const hackathonSlug = String(req.body?.hackathonSlug || CURRENT_HACKATHON_SLUG);
     const email = String(req.body?.email || "").trim().toLowerCase();
     if (!/^\S+@\S+\.\S+$/.test(email)) {
       return res.status(400).json({ message: "Please enter a valid email address." });
     }
 
-    const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
+    const program = await findHackathonProgram(hackathonSlug);
     const team = program ? await findTeamByParticipantEmail(program._id, email) : null;
     if (!team) {
       return res.status(404).json({
@@ -397,8 +415,9 @@ hackathonRouter.post("/user", async (req, res) => {
   try {
     const email = String(req.body?.email || "").trim().toLowerCase();
     const phone = String(req.body?.phone || "").trim();
+    const hackathonSlug = String(req.body?.hackathonSlug || CURRENT_HACKATHON_SLUG);
 
-    const user = await findParticipantTeam(email, phone);
+    const user = await findParticipantTeam(email, phone, hackathonSlug);
 
     if (!user) {
       return res.status(404).json({ message: "User not found" });
@@ -562,8 +581,14 @@ hackathonRouter.post("/confirm-problem", async (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
     const phone = String(req.body?.phone || "").trim();
     const statementId = String(req.body?.problem_statement_id || "").trim().toUpperCase();
-    const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
+    const program = await findHackathonProgram(req.body?.hackathonSlug);
     if (!program) return res.status(503).json({ message: "Hackathon is not configured." });
+    if (program.slug === "trzn-niat-2027") {
+      const settings = await HackathonSettings.findOne({ hackathonId: program._id }).lean();
+      if (settings?.releaseAt > new Date()) {
+        return res.status(403).json({ message: "Problem statements have not been released yet." });
+      }
+    }
 
     if (!statementId) {
       return res
@@ -571,7 +596,7 @@ hackathonRouter.post("/confirm-problem", async (req, res) => {
         .json({ message: "Problem statement ID is required" });
     }
 
-    const team = await findParticipantTeam(email, phone);
+    const team = await findParticipantTeam(email, phone, program.slug);
     if (!team) {
       return res.status(404).json({ message: "Team not found. Please sign in again." });
     }
@@ -602,14 +627,37 @@ hackathonRouter.post("/confirm-problem", async (req, res) => {
       });
     }
 
-    const user = await Hackathon.findOneAndUpdate(
+    const outcome = await mongoose.connection.transaction(async (session) => {
+      // Write to the shared statement first so concurrent claims are retried
+      // against the latest selection count.
+      const locked = await ProblemStatement.findOneAndUpdate(
+        { _id: statement._id, $or: [{ status: "active" }, { status: { $exists: false } }] },
+        { $inc: { __v: 1 } },
+        { session },
+      );
+      if (!locked || locked.proposedByTeam) return { status: "unavailable" };
+      const count = await Hackathon.countDocuments({
+        hackathonId: program._id,
+        problem_statement_id: statementId,
+      }).session(session);
+      if (count >= MAX_TEAMS_PER_STATEMENT) return { status: "full" };
+      const user = await Hackathon.findOneAndUpdate(
       {
         _id: team._id,
         $or: [{ problem_statement_id: null }, { problem_statement_id: { $exists: false } }],
       },
       { $set: { problem_statement_id: statementId } },
-      { new: true },
-    );
+        { new: true, session },
+      );
+      return { status: user ? "confirmed" : "already-confirmed", user };
+    });
+    if (outcome.status === "full") {
+      return res.status(409).json({ code: "STATEMENT_FULL", message: "Three teams have already selected this problem statement. Please choose another." });
+    }
+    if (outcome.status === "unavailable") {
+      return res.status(409).json({ message: "This problem statement is no longer available." });
+    }
+    const { user } = outcome;
 
     if (!user) {
       return res.status(409).json({
@@ -776,7 +824,10 @@ hackathonRouter.patch("/users/:id/evaluation", requireAdmin, requireCurrentHacka
   }
 });
 
-hackathonRouter.post("/submit", upload.single("ppt"), async (req, res) => {
+hackathonRouter.post("/submit", upload.single("ppt"), submitProject);
+hackathonRouter.post("/participant/submit", requireHackathonParticipant, upload.single("ppt"), submitProject);
+
+async function submitProject(req, res) {
   try {
     const { email, phone, github_repo, description, video_url } = req.body;
 
@@ -798,7 +849,14 @@ hackathonRouter.post("/submit", upload.single("ppt"), async (req, res) => {
       });
     }
 
-    const participantTeam = await findParticipantTeam(String(email).trim().toLowerCase(), phone);
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const session = req.hackathonParticipant;
+    if (session && session.email !== normalizedEmail) {
+      return res.status(403).json({ message: "Sign in as the team lead to submit." });
+    }
+    const participantTeam = session
+      ? await Hackathon.findOne({ hackathonId: session.hackathonId, email: session.email, status: "active" })
+      : await findParticipantTeam(normalizedEmail, phone);
     if (!participantTeam) {
       return res.status(404).json({ message: "Team not found. Please sign in again." });
     }
@@ -853,10 +911,9 @@ hackathonRouter.post("/submit", upload.single("ppt"), async (req, res) => {
 
     const pptUrl = `/api/hackathon/ppt/${fileId.toString()}`;
 
-    const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
-    if (!program) return res.status(503).json({ message: "Hackathon is not configured." });
     const user = await Hackathon.findOneAndUpdate(
-      { email, phone, hackathonId: program._id },
+      { _id: participantTeam._id, hackathonId: participantTeam.hackathonId, status: "active",
+        problem_statement_id: participantTeam.problem_statement_id, "submission.submitted_at": null },
       {
         $set: {
           submission: {
@@ -864,6 +921,8 @@ hackathonRouter.post("/submit", upload.single("ppt"), async (req, res) => {
             description: description.trim(),
             ppt_url: pptUrl,
             video_url: video_url.trim(),
+            room_number: String(req.body.room_number || "").trim(),
+            other_links: String(req.body.other_links || "").trim(),
             submitted_at: new Date(),
           },
         },
@@ -874,8 +933,8 @@ hackathonRouter.post("/submit", upload.single("ppt"), async (req, res) => {
     if (!user) {
       await bucket.delete(fileId);
 
-      return res.status(404).json({
-        message: "Team not found",
+      return res.status(409).json({
+        message: "The team has already submitted or its registration changed.",
       });
     }
 
@@ -890,7 +949,7 @@ hackathonRouter.post("/submit", upload.single("ppt"), async (req, res) => {
       message: error.message || "Internal server error",
     });
   }
-});
+}
 
 hackathonRouter.get("/ppt/:fileId", requireAdmin, requireCurrentHackathonAdmin, async (req, res) => {
   try {
@@ -1053,16 +1112,15 @@ hackathonRouter.delete("/users/:id", requireAdmin, requireCurrentHackathonAdmin,
 // Get the current server-side release timer
 hackathonRouter.get("/release-timer", async (req, res) => {
   try {
-    let settings = await HackathonSettings.findOne();
-
-    if (!settings) {
-      settings = await HackathonSettings.create({
-        releaseAt: null,
-      });
-    }
+    const slug = typeof req.query.hackathon === "string" ? req.query.hackathon : CURRENT_HACKATHON_SLUG;
+    const program = slug === CURRENT_HACKATHON_SLUG ? null : await findHackathonProgram(slug);
+    if (!program && slug !== CURRENT_HACKATHON_SLUG) return res.sendStatus(404);
+    const settings = await HackathonSettings.findOne(program
+      ? { hackathonId: program._id }
+      : { hackathonId: null });
 
     return res.status(200).json({
-      releaseAt: settings.releaseAt,
+      releaseAt: settings?.releaseAt ?? null,
     });
   } catch (error) {
     console.error("Get hackathon release timer error:", error);
@@ -1093,7 +1151,7 @@ hackathonRouter.put("/release-timer", requireAdmin, requireCurrentHackathonAdmin
     }
 
     const settings = await HackathonSettings.findOneAndUpdate(
-      {},
+      { hackathonId: req.adminHackathon.slug === CURRENT_HACKATHON_SLUG ? null : req.adminHackathon._id },
       {
         $set: {
           releaseAt: releaseDate,
@@ -1122,7 +1180,7 @@ hackathonRouter.put("/release-timer", requireAdmin, requireCurrentHackathonAdmin
 hackathonRouter.delete("/release-timer", requireAdmin, requireCurrentHackathonAdmin, async (req, res) => {
   try {
     const settings = await HackathonSettings.findOneAndUpdate(
-      {},
+      { hackathonId: req.adminHackathon.slug === CURRENT_HACKATHON_SLUG ? null : req.adminHackathon._id },
       {
         $set: {
           releaseAt: null,
@@ -1148,6 +1206,41 @@ hackathonRouter.delete("/release-timer", requireAdmin, requireCurrentHackathonAd
 });
 
 // Get all problem statements
+hackathonRouter.get("/participant/problem-statements", requireHackathonParticipant, async (req, res) => {
+  try {
+    const { hackathonId } = req.hackathonParticipant;
+    const settings = await HackathonSettings.findOne({ hackathonId }).lean();
+    const releaseAt = settings?.releaseAt ?? null;
+    const released = !releaseAt || releaseAt <= new Date();
+    if (!released) return res.json({ releaseAt, released, statements: [] });
+    const statements = await ProblemStatement.find({
+      hackathonId,
+      status: "active",
+      proposedByTeam: null,
+    }).select("id title description domainId domainIds difficulty deliverables").lean();
+    const teams = await Hackathon.find({
+      hackathonId,
+      problem_statement_id: { $in: statements.map(({ id }) => id) },
+    }).select("problem_statement_id -_id").lean();
+    const counts = new Map();
+    for (const team of teams) {
+      const id = team.problem_statement_id;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return res.json({
+      releaseAt,
+      released,
+      statements: statements.map((statement) => ({
+        ...statement,
+        full: (counts.get(statement.id) ?? 0) >= MAX_TEAMS_PER_STATEMENT,
+      })),
+    });
+  } catch (error) {
+    console.error("Get participant problem statements error:", error);
+    return res.status(500).json({ message: "Could not load problem statements." });
+  }
+});
+
 hackathonRouter.get("/problem-statements", async (req, res) => {
   try {
     const program = await HackathonProgram.findOne({ slug: CURRENT_HACKATHON_SLUG }).select("_id");
@@ -1198,7 +1291,7 @@ hackathonRouter.post("/problem-statements", requireAdmin, requireCurrentHackatho
     ).trim();
     const scope = String(req.body?.scope || "").trim();
     const platform = String(req.body?.platform || "").trim();
-    const domainIds = parseDomainIds(req.body);
+    const domainIds = parseDomainIds(req.body, req.adminHackathon.slug);
     const statementId =
       String(id || "").trim().toUpperCase() ||
       `ADM-${crypto.randomBytes(5).toString("hex").toUpperCase()}`;
@@ -1263,7 +1356,7 @@ hackathonRouter.post("/problem-statements/bulk", requireAdmin, requireCurrentHac
       return res.status(400).json({ message: "Provide between 1 and 100 problem statements." });
     }
     if (items.some((item) => {
-      return !parseDomainIds(item) ||
+      return !parseDomainIds(item, req.adminHackathon.slug) ||
         !["Beginner", "Intermediate", "Advanced"].includes(item?.difficulty || "Intermediate") ||
         !String(item?.title || "").trim() ||
         !String(item?.description || "").trim() ||
@@ -1280,7 +1373,7 @@ hackathonRouter.post("/problem-statements/bulk", requireAdmin, requireCurrentHac
     for (const item of items) {
       const title = String(item?.title || "").trim();
       const description = String(item?.description || "").trim();
-      const domainIds = parseDomainIds(item);
+      const domainIds = parseDomainIds(item, req.adminHackathon.slug);
       if (!title || !description || !domainIds) {
         return res.status(400).json({ message: "Every statement needs a domain, title, and description." });
       }

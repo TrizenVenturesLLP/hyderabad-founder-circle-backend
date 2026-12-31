@@ -191,6 +191,18 @@ router.get("/:hackathonId/certificates/:participantId/download", async (req, res
   }
 });
 
+router.get("/:hackathonId/teams", async (req, res) => {
+  try {
+    const program = await loadAuthorizedProgram(req, res);
+    if (!program) return;
+    const users = await Hackathon.find({ hackathonId: program._id }).lean();
+    return res.json({ users });
+  } catch (error) {
+    console.error("[admin hackathon teams]", error);
+    return res.status(500).json({ message: "Could not load registered teams." });
+  }
+});
+
 router.get("/:hackathonId/problem-statements", async (req, res) => {
   try {
     const program = await loadAuthorizedProgram(req, res);
@@ -885,7 +897,9 @@ router.get("/:hackathonId/evaluations", async (req, res) => {
               email: membership.userId.email,
             },
             status: evaluation?.status || "pending",
+            scoringMode: evaluation?.scoringMode || "rubric",
             totalScore: evaluation?.totalScore || 0,
+            directScore: evaluation?.directScore ?? null,
             comments: evaluation?.comments || "",
             criteriaScores: evaluation?.criteriaScores || [],
             submittedAt: evaluation?.submittedAt || null,

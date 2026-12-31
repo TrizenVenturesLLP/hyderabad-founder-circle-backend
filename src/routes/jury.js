@@ -23,6 +23,10 @@ import {
   teamRoundTotals,
 } from "../services/hackathonLeaderboard.js";
 import {
+  isEvaluationRubricConfigured,
+  validateDirectScore,
+} from "../services/hackathonEvaluationScoring.js";
+import {
   requireJury,
   signJuryToken,
   signSubmissionViewToken,
@@ -1082,15 +1086,6 @@ async function loadEvaluationContext(req, res) {
   const criteria = program.rubric
     .filter((criterion) => criterion.active)
     .sort((a, b) => a.order - b.order);
-  if (
-    !criteria.length ||
-    criteria.reduce((sum, criterion) => sum + criterion.maxMarks, 0) !== 100
-  ) {
-    res
-      .status(409)
-      .json({ error: "Hackathon rubric is not configured to 100 marks." });
-    return null;
-  }
   const latestRound = teamRound(team);
   const round = parseRound(req.query.round ?? req.body?.round, latestRound);
   if (round > latestRound) {
@@ -1103,6 +1098,7 @@ async function loadEvaluationContext(req, res) {
     program,
     team,
     criteria,
+    rubricConfigured: isEvaluationRubricConfigured(criteria),
     round,
     latestRound,
     awaitingSubmission: awaitingSubmission(team, round),
@@ -1171,6 +1167,7 @@ router.get(
       return res.json({
         evaluation: evaluation || null,
         rubric: context.criteria,
+        rubricConfigured: context.rubricConfigured,
         round: context.round,
         latestRound: context.latestRound,
         awaitingSubmission: context.awaitingSubmission,
@@ -1204,12 +1201,33 @@ router.put(
           .status(400)
           .json({ error: "Comments must be text up to 3000 characters." });
       }
-      const scores = validateScores(
-        req.body?.criteriaScores,
-        context.criteria,
-        false,
-      );
-      if (scores.error) return res.status(400).json({ error: scores.error });
+      const scoringMode = req.body?.scoringMode ?? "rubric";
+      if (!["rubric", "direct"].includes(scoringMode)) {
+        return res.status(400).json({ error: "Invalid scoring mode." });
+      }
+      let criteriaScores = [];
+      let directScore = null;
+      let totalScore = 0;
+      if (scoringMode === "direct") {
+        const score = validateDirectScore(req.body?.directScore);
+        if (score.error) return res.status(400).json({ error: score.error });
+        directScore = score.score;
+        totalScore = directScore ?? 0;
+      } else {
+        if (!context.rubricConfigured) {
+          return res
+            .status(409)
+            .json({ error: "Hackathon rubric is not configured to 100 marks." });
+        }
+        const scores = validateScores(
+          req.body?.criteriaScores,
+          context.criteria,
+          false,
+        );
+        if (scores.error) return res.status(400).json({ error: scores.error });
+        criteriaScores = scores.criteriaScores;
+        totalScore = scores.totalScore;
+      }
       const evaluation = await HackathonJuryEvaluation.findOneAndUpdate(
         {
           ...evaluationKey(context, req.juryUser.id),
@@ -1218,8 +1236,10 @@ router.put(
         {
           $set: {
             rubricVersion: context.program.rubricVersion,
-            criteriaScores: scores.criteriaScores,
-            totalScore: scores.totalScore,
+            scoringMode,
+            criteriaScores,
+            directScore,
+            totalScore,
             comments: comments.trim(),
             status: "draft",
             submittedAt: null,
@@ -1255,14 +1275,51 @@ router.post(
     try {
       const context = await loadEvaluationContext(req, res);
       if (!context || rejectIfAwaitingSubmission(context, res)) return;
-      if (
-        Object.prototype.hasOwnProperty.call(req.body || {}, "criteriaScores")
-      ) {
-        const comments = req.body.comments ?? "";
-        if (typeof comments !== "string" || comments.length > 3000) {
+      const scoringMode =
+        req.body?.scoringMode ??
+        (Object.prototype.hasOwnProperty.call(req.body || {}, "criteriaScores")
+          ? "rubric"
+          : null);
+      if (scoringMode !== null && !["rubric", "direct"].includes(scoringMode)) {
+        return res.status(400).json({ error: "Invalid scoring mode." });
+      }
+      const comments = req.body.comments ?? "";
+      if (typeof comments !== "string" || comments.length > 3000) {
+        return res
+          .status(400)
+          .json({ error: "Comments must be text up to 3000 characters." });
+      }
+      if (scoringMode === "direct") {
+        const score = validateDirectScore(req.body.directScore, true);
+        if (score.error) return res.status(400).json({ error: score.error });
+        const evaluation = await HackathonJuryEvaluation.findOneAndUpdate(
+          evaluationKey(context, req.juryUser.id),
+          {
+            $set: {
+              rubricVersion: context.program.rubricVersion,
+              scoringMode: "direct",
+              criteriaScores: [],
+              directScore: score.score,
+              totalScore: score.score,
+              comments: comments.trim(),
+              status: "submitted",
+              submittedAt: new Date(),
+            },
+          },
+          {
+            new: true,
+            upsert: true,
+            runValidators: true,
+            setDefaultsOnInsert: true,
+          },
+        );
+        return res.json({ evaluation });
+      }
+      if (scoringMode === "rubric") {
+        if (!context.rubricConfigured) {
           return res
-            .status(400)
-            .json({ error: "Comments must be text up to 3000 characters." });
+            .status(409)
+            .json({ error: "Hackathon rubric is not configured to 100 marks." });
         }
         const scores = validateScores(
           req.body.criteriaScores,
@@ -1275,7 +1332,9 @@ router.post(
           {
             $set: {
               rubricVersion: context.program.rubricVersion,
+              scoringMode: "rubric",
               criteriaScores: scores.criteriaScores,
+              directScore: null,
               totalScore: scores.totalScore,
               comments: comments.trim(),
               status: "submitted",
@@ -1302,13 +1361,24 @@ router.post(
         return res
           .status(409)
           .json({ error: "Evaluation is already submitted." });
-      const submittedScores = Object.fromEntries(
-        evaluation.criteriaScores.map((item) => [item.criterionId, item.score]),
-      );
-      const scores = validateScores(submittedScores, context.criteria, true);
-      if (scores.error) return res.status(400).json({ error: scores.error });
-      evaluation.criteriaScores = scores.criteriaScores;
-      evaluation.totalScore = scores.totalScore;
+      if (evaluation.scoringMode === "direct") {
+        const score = validateDirectScore(evaluation.directScore, true);
+        if (score.error) return res.status(400).json({ error: score.error });
+        evaluation.totalScore = score.score;
+      } else {
+        if (!context.rubricConfigured) {
+          return res
+            .status(409)
+            .json({ error: "Hackathon rubric is not configured to 100 marks." });
+        }
+        const submittedScores = Object.fromEntries(
+          evaluation.criteriaScores.map((item) => [item.criterionId, item.score]),
+        );
+        const scores = validateScores(submittedScores, context.criteria, true);
+        if (scores.error) return res.status(400).json({ error: scores.error });
+        evaluation.criteriaScores = scores.criteriaScores;
+        evaluation.totalScore = scores.totalScore;
+      }
       evaluation.rubricVersion = context.program.rubricVersion;
       evaluation.status = "submitted";
       evaluation.submittedAt = new Date();

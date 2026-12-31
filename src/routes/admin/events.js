@@ -312,6 +312,31 @@ router.post("/", async (req, res) => {
   }
 });
 
+router.patch("/:id/status", async (req, res) => {
+  try {
+    const status = req.body?.status;
+    if (!["open", "coming-soon", "completed"].includes(status)) {
+      return res.status(400).json({ error: "Invalid event status." });
+    }
+    const existing = await Event.findById(req.params.id).lean();
+    if (!existing) return res.status(404).json({ error: "Event not found." });
+    if (!(await assertCanAccessEvent(req, existing))) {
+      return res.status(403).json({ error: "Forbidden." });
+    }
+    const item = await Event.findByIdAndUpdate(
+      existing._id,
+      { $set: { status } },
+      { new: true, runValidators: true },
+    ).lean();
+    if (!item) return res.status(404).json({ error: "Event not found." });
+    const [enriched] = await attachOrganizations([item]);
+    return res.json({ item: enriched });
+  } catch (err) {
+    console.error("[admin/events status]", err);
+    return res.status(500).json({ error: "Could not update event status." });
+  }
+});
+
 router.put("/:id", async (req, res) => {
   try {
     const existing = await Event.findById(req.params.id).lean();

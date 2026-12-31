@@ -524,7 +524,7 @@ export async function sendHackathonTeamInvitations({ team, members = [], isResen
           expiresAt: access.expiresAt,
           hackathon,
           isResend,
-          signInUrl: hackathonLoginUrl(email),
+          signInUrl: hackathonLoginUrl(email, hackathon?.slug),
         });
         return await deliverHackathonEmail(
           { to: email, name, ...rendered },
@@ -699,7 +699,7 @@ export async function sendHackathonRegistrationConfirmation({ team }) {
       hasPassword: access.hasPassword,
       expiresAt: access.expiresAt,
       hackathon,
-      signInUrl: hackathonLoginUrl(email),
+      signInUrl: hackathonLoginUrl(email, hackathon?.slug),
     });
     return await deliverHackathonEmail(
       { to: email, name: team.lead_name, ...rendered },
@@ -734,7 +734,7 @@ export async function sendHackathonPasswordSetupEmail({ hackathonId, email, name
       hackathon,
       // A forced link keeps any existing password, so hasPassword means "reset".
       intent: access.hasPassword ? "reset" : "setup",
-      signInUrl: hackathonLoginUrl(normalizedEmail),
+      signInUrl: hackathonLoginUrl(normalizedEmail, hackathon?.slug),
     });
     return await deliverHackathonEmail(
       { to: normalizedEmail, name, ...rendered },

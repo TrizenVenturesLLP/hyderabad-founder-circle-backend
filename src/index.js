@@ -31,11 +31,11 @@ import juryRouter from "./routes/jury.js";
 const PORT = Number(process.env.PORT) || 80;
 const MONGODB_URI = process.env.MONGODB_URI || "";
 const CORS_ORIGIN = process.env.CORS_ORIGIN || "";
-const DNS_FALLBACK_SERVERS = ["8.8.8.8", "8.8.4.4"];
 
 function configureDnsFallback() {
   try {
-    dns.setServers(DNS_FALLBACK_SERVERS);
+    const servers = process.env.MONGODB_DNS_SERVERS?.split(",").map(s => s.trim()).filter(Boolean);
+    if (servers?.length) dns.setServers(servers);
   } catch (error) {
     console.warn(
       "Unable to override DNS servers for MongoDB; continuing with platform defaults.",

@@ -27,7 +27,13 @@ const hackathonJuryEvaluationSchema = new mongoose.Schema(
     },
     round: { type: Number, default: 1, min: 1 },
     rubricVersion: { type: Number, required: true, min: 1 },
+    scoringMode: {
+      type: String,
+      enum: ["rubric", "direct"],
+      default: "rubric",
+    },
     criteriaScores: { type: [criterionScoreSchema], default: [] },
+    directScore: { type: Number, default: null, min: 0, max: 100 },
     totalScore: { type: Number, default: 0, min: 0, max: 100 },
     comments: { type: String, default: "", maxlength: 3000 },
     status: { type: String, enum: ["draft", "submitted"], default: "draft" },
