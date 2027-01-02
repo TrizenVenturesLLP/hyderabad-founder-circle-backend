@@ -23,6 +23,7 @@ import { seedAdminAndEvents } from "./services/seed.js";
 import { ensureRsvpIndexes } from "./services/ensureRsvpIndexes.js";
 import { ensureEvaluationRounds } from "./services/ensureEvaluationRounds.js";
 import { ensureHackathonCertificateIndexes } from "./services/ensureHackathonCertificateIndexes.js";
+import { ensureHackathonLeadEmailIndexes } from "./services/ensureHackathonLeadEmailIndexes.js";
 import { Event } from "./models/Event.js";
 import hackathonRouter from "./routes/hackathon.js";
 import hackathonCertificatesRouter from "./routes/hackathonCertificates.js";
@@ -243,6 +244,17 @@ async function connectMongoWithRetry() {
           certificateIndexError instanceof Error
             ? certificateIndexError.message
             : certificateIndexError,
+        );
+      }
+      try {
+        await ensureHackathonLeadEmailIndexes();
+        console.log("[hackathon-indexes] Ensured per-hackathon lead email uniqueness.");
+      } catch (hackathonIndexError) {
+        console.error(
+          "[hackathon-indexes] Failed:",
+          hackathonIndexError instanceof Error
+            ? hackathonIndexError.message
+            : hackathonIndexError,
         );
       }
       /*try {

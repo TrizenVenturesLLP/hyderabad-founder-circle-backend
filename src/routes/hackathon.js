@@ -20,6 +20,11 @@ import { HackathonParticipantAccount } from "../models/HackathonParticipantAccou
 import { HackathonJuryEvaluation } from "../models/HackathonJuryEvaluation.js";
 import { findAccountBySetupToken } from "../services/hackathonParticipantAuth.js";
 import { teamRoundOutcome } from "../services/hackathonLeaderboard.js";
+import { getRazorpayClient, verifyPaymentSignature } from "../lib/razorpay.js";
+import {
+  MAX_NIAT_TEAM_PARTICIPANTS,
+  niatRegistrationAmountPaise,
+} from "../lib/hackathonRegistrationPayment.js";
 import {
   isPlatformAdmin,
   requireAdmin,
@@ -53,6 +58,7 @@ const upload = multer({
 
 const hackathonRouter = Router();
 const CURRENT_HACKATHON_SLUG = "ai-hack-x-mrdu-2026";
+const NIAT_HACKATHON_SLUG = "trzn-niat-2027";
 
 async function findHackathonProgram(slug) {
   const requestedSlug = String(slug || CURRENT_HACKATHON_SLUG).trim().toLowerCase();
@@ -145,24 +151,126 @@ async function teamProposalState(team) {
   };
 }
 
+hackathonRouter.post("/registration/order", async (req, res) => {
+  try {
+    const hackathonSlug = String(req.body?.hackathonSlug || "").trim().toLowerCase();
+    if (hackathonSlug !== NIAT_HACKATHON_SLUG) {
+      return res.status(400).json({ message: "Online payment is not enabled for this hackathon." });
+    }
+
+    const participantCount = Number(req.body?.participantCount);
+    let amountPaise;
+    try {
+      amountPaise = niatRegistrationAmountPaise(participantCount);
+    } catch {
+      return res.status(400).json({ message: "Please provide a valid team size." });
+    }
+
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(email)) {
+      return res.status(400).json({ message: "Please provide a valid Team Lead email." });
+    }
+
+    const program = await findHackathonProgram(hackathonSlug);
+    if (!program) {
+      return res.status(503).json({ message: "Hackathon registration is unavailable." });
+    }
+
+    const existingTeam = await Hackathon.findOne({
+      email,
+      hackathonId: program._id,
+    });
+    if (existingTeam) {
+      return res.status(409).json({
+        message: "Team Lead is already registered. Please login.",
+      });
+    }
+
+    const { keyId, client } = getRazorpayClient();
+    const order = await client.orders.create({
+      amount: amountPaise,
+      currency: "INR",
+      receipt: `niat_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`,
+      notes: {
+        hackathonSlug,
+        participantCount: String(participantCount),
+        email,
+      },
+    });
+
+    return res.status(201).json({
+      keyId,
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency,
+    });
+  } catch (error) {
+    console.error("[hackathon registration order]", error);
+    const message =
+      error instanceof Error && /not configured/i.test(error.message)
+        ? "Razorpay is not configured. Please contact the organizers."
+        : "Could not start payment. Please try again.";
+    return res.status(500).json({ message });
+  }
+});
+
 hackathonRouter.post("/register", async (req, res) => {
   try {
-    const { hackathonSlug, team_name, lead_name, email, phone, members } = req.body;
+    const {
+      hackathonSlug,
+      team_name,
+      lead_name,
+      email,
+      phone,
+      members,
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature,
+    } = req.body;
     const program = await findHackathonProgram(hackathonSlug);
     if (!program) return res.status(503).json({ message: "Hackathon registration is unavailable." });
 
     if (
-      !team_name?.trim() ||
-      !lead_name?.trim() ||
-      !email?.trim() ||
-      !phone?.trim() ||
+      typeof team_name !== "string" ||
+      !team_name.trim() ||
+      typeof lead_name !== "string" ||
+      !lead_name.trim() ||
+      typeof email !== "string" ||
+      !email.trim() ||
+      typeof phone !== "string" ||
+      !phone.trim() ||
       !Array.isArray(members) ||
       members.length < 1 ||
-      members.length > MAX_TEAM_MEMBERS
+      members.length >
+        (program.slug === NIAT_HACKATHON_SLUG ? MAX_NIAT_TEAM_PARTICIPANTS : MAX_TEAM_MEMBERS) ||
+      members.some(
+        (member) =>
+          typeof member?.full_name !== "string" ||
+          !member.full_name.trim() ||
+          typeof member?.email !== "string" ||
+          !member.email.trim() ||
+          typeof member?.phone !== "string" ||
+          !member.phone.trim(),
+      )
     ) {
       return res.status(400).json({
         message: "Please provide valid team and member details.",
       });
+    }
+
+    if (program.slug === NIAT_HACKATHON_SLUG) {
+      const participantEmails = members.map((member) => member.email.trim().toLowerCase());
+      const leadMember = members[0];
+      if (
+        new Set(participantEmails).size !== participantEmails.length ||
+        leadMember.email.trim().toLowerCase() !== email.trim().toLowerCase() ||
+        leadMember.full_name.trim() !== lead_name.trim() ||
+        leadMember.phone.trim() !== phone.trim()
+      ) {
+        return res.status(400).json({
+          message: "Please ensure the Team Lead is included and each participant has a unique email.",
+        });
+      }
     }
 
     const existingTeam = await Hackathon.findOne({
@@ -170,10 +278,80 @@ hackathonRouter.post("/register", async (req, res) => {
       hackathonId: program._id,
     });
 
-    if (existingTeam) {
+    if (existingTeam && program.slug !== NIAT_HACKATHON_SLUG) {
       return res.status(403).json({
         message: "Team Lead is already registered. Please login.",
       });
+    }
+
+    let registrationPayment;
+    if (program.slug === NIAT_HACKATHON_SLUG) {
+      if (
+        typeof orderId !== "string" ||
+        typeof paymentId !== "string" ||
+        typeof signature !== "string" ||
+        !verifyPaymentSignature({ orderId, paymentId, signature })
+      ) {
+        return res.status(400).json({ message: "Payment verification failed." });
+      }
+
+      let amountPaise;
+      try {
+        amountPaise = niatRegistrationAmountPaise(members.length);
+      } catch {
+        return res.status(400).json({ message: "Please provide a valid team size." });
+      }
+
+      const { client } = getRazorpayClient();
+      const order = await client.orders.fetch(orderId);
+      const normalizedEmail = email.trim().toLowerCase();
+      if (
+        Number(order.amount) !== amountPaise ||
+        order.currency !== "INR" ||
+        order.notes?.hackathonSlug !== NIAT_HACKATHON_SLUG ||
+        Number(order.notes?.participantCount) !== members.length ||
+        String(order.notes?.email || "").toLowerCase() !== normalizedEmail
+      ) {
+        return res.status(400).json({ message: "The payment order does not match this team." });
+      }
+
+      let payment = await client.payments.fetch(paymentId);
+      if (
+        payment.order_id !== orderId ||
+        Number(payment.amount) !== amountPaise ||
+        payment.currency !== "INR"
+      ) {
+        return res.status(400).json({ message: "The payment does not match this team." });
+      }
+      if (payment.status === "authorized") {
+        payment = await client.payments.capture(paymentId, amountPaise, "INR");
+      }
+      if (payment.status !== "captured") {
+        return res.status(400).json({ message: "Payment has not been completed." });
+      }
+
+      if (existingTeam) {
+        if (existingTeam.registrationPayment?.razorpayPaymentId === paymentId) {
+          return res.status(200).json({
+            message: "Team registration is already successful.",
+            confirmationSent: true,
+          });
+        }
+        return res.status(403).json({
+          message: "Team Lead is already registered. Please login.",
+        });
+      }
+
+      registrationPayment = {
+        provider: "razorpay",
+        status: "paid",
+        participantCount: members.length,
+        amountInr: amountPaise / 100,
+        currency: "INR",
+        razorpayOrderId: orderId,
+        razorpayPaymentId: paymentId,
+        paidAt: new Date(),
+      };
     }
 
     const team = await Hackathon.create({
@@ -183,6 +361,7 @@ hackathonRouter.post("/register", async (req, res) => {
       email: email.trim().toLowerCase(),
       phone: phone.trim(),
       members,
+      ...(registrationPayment ? { registrationPayment } : {}),
     });
 
     const [confirmationSent, invitations] = await Promise.all([
@@ -206,6 +385,19 @@ hackathonRouter.post("/register", async (req, res) => {
     });
   } catch (error) {
     console.error("Hackathon registration error:", error);
+
+    const duplicateField =
+      error?.code === 11000 ? Object.keys(error.keyPattern || {})[0] : "";
+    if (duplicateField === "registrationPayment.razorpayPaymentId") {
+      return res.status(409).json({
+        message: "This payment has already been used to register a team.",
+      });
+    }
+    if (error?.code === 11000) {
+      return res.status(409).json({
+        message: "A registration conflicts with an existing record. Please verify the team details.",
+      });
+    }
 
     return res.status(500).json({
       message: "Internal server error",

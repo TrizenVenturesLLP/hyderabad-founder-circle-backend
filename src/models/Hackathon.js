@@ -32,6 +32,16 @@ const hackathonSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    registrationPayment: {
+      provider: { type: String, enum: ["razorpay"] },
+      status: { type: String, enum: ["paid"] },
+      participantCount: { type: Number, min: 1, max: 4 },
+      amountInr: { type: Number, min: 0 },
+      currency: { type: String, trim: true },
+      razorpayOrderId: { type: String, trim: true },
+      razorpayPaymentId: { type: String, trim: true },
+      paidAt: { type: Date },
+    },
     problem_statement_id: {
       type: String,
       default: null,
@@ -91,6 +101,19 @@ const hackathonSchema = new mongoose.Schema(
     domainId: { type: String, default: null, trim: true },
   },
   { timestamps: true },
+);
+
+hackathonSchema.index(
+  { "registrationPayment.razorpayPaymentId": 1 },
+  { unique: true, sparse: true },
+);
+hackathonSchema.index(
+  { hackathonId: 1, email: 1 },
+  {
+    unique: true,
+    name: "hackathon_lead_email_unique",
+    partialFilterExpression: { hackathonId: { $type: "objectId" } },
+  },
 );
 
 export const Hackathon = mongoose.model("Hackathon", hackathonSchema);
